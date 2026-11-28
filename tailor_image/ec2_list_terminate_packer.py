@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-List and optionally terminate EC2 instances that have a security group whose
+List and optionally terminate running or stopped EC2 instances that have a security group whose
 name contains the word 'packer', and have been running for more than a
 specified number of days. Optionally also delete their 'packer' security
 groups and key pairs after termination.
@@ -116,11 +116,11 @@ def format_uptime(launch_time: datetime) -> str:
 
 
 def find_packer_instances(ec2_client, min_days: float) -> list:
-    """Return running instances with a 'packer' security group and uptime > min_days."""
+    """Return running or stopped instances with a 'packer' security group and uptime > min_days."""
     paginator = ec2_client.get_paginator("describe_instances")
     pages = paginator.paginate(
         Filters=[
-            {"Name": "instance-state-name", "Values": ["running"]},
+            {"Name": "instance-state-name", "Values": ["running", "stopped"]},
         ]
     )
 
@@ -148,7 +148,7 @@ def find_packer_instances(ec2_client, min_days: float) -> list:
 def print_table(instances: list) -> None:
     header = (
         f"{'#':<4} {'Instance ID':<21} {'Name':<20} {'Type':<15} {'Security Groups':<30} "
-        f"{'Uptime':<12} {'Launch Time (UTC)'}"
+        f"{'State':<9} {'Uptime':<12} {'Launch Time (UTC)'}"
     )
     print(header)
     print("-" * len(header))
@@ -159,7 +159,7 @@ def print_table(instances: list) -> None:
         launch = inst["LaunchTime"].strftime("%Y-%m-%d %H:%M")
         print(
             f"{idx:<4} {inst['InstanceId']:<21} {name:<20} {inst['InstanceType']:<15} {sgs:<30} "
-            f"{uptime:<12} {launch}"
+            f"{inst['State']['Name']:<9} {uptime:<12} {launch}"
         )
 
 
@@ -303,11 +303,11 @@ def main():
         sys.exit(1)
 
     if not instances:
-        print(f"No running instances with a 'packer' security group and uptime ≥ {args.days} day(s) found.")
+        print(f"No running or stopped instances with a 'packer' security group and uptime ≥ {args.days} day(s) found.")
         return
 
     print(
-        f"\nFound {len(instances)} running instance(s) with a 'packer' security group "
+        f"\nFound {len(instances)} running/stopped instance(s) with a 'packer' security group "
         f"and uptime ≥ {args.days} day(s):\n"
     )
     print_table(instances)
