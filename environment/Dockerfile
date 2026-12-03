@@ -105,8 +105,11 @@ RUN if ! timeout --kill-after=30s 3m \
         rm -rf /var/lib/apt/lists/*; \
         apt-get update -o APT::Update::Error-Mode=any; \
     fi && \
-    apt-get install --no-install-recommends -y apt-transport-https apt-transport-s3 && \
-    apt-key adv --keyserver keyserver.ubuntu.com --recv-keys 142D5F1683E1528B && \
+    apt-get install --no-install-recommends -y apt-transport-https apt-transport-s3 gnupg dirmngr && \
+    GNUPGHOME="$(mktemp -d)" && export GNUPGHOME && \
+    gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys 142D5F1683E1528B && \
+    gpg --export 142D5F1683E1528B > /etc/apt/trusted.gpg.d/tailor.gpg && \
+    gpgconf --kill all && rm -rf "$GNUPGHOME" && \
     echo "deb [arch=amd64] ${APT_REPO}/${RELEASE_LABEL}/ubuntu noble main" >> /etc/apt/sources.list && \
     echo "deb [arch=amd64] ${APT_REPO}/${RELEASE_LABEL}/ubuntu noble-mirror noble" >> /etc/apt/sources.list
 

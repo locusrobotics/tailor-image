@@ -55,8 +55,11 @@ RUN --mount=type=secret,id=creds \
 FROM base AS bundle
 
 # Add package mirror
-RUN apt-get update && apt-get install --no-install-recommends -y apt-transport-https apt-transport-s3 && \
-    apt-key adv --keyserver keyserver.ubuntu.com --recv-keys 142D5F1683E1528B && \
+RUN apt-get update && apt-get install --no-install-recommends -y apt-transport-https apt-transport-s3 gnupg dirmngr && \
+    GNUPGHOME="$(mktemp -d)" && export GNUPGHOME && \
+    gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys 142D5F1683E1528B && \
+    gpg --export 142D5F1683E1528B > /etc/apt/trusted.gpg.d/tailor.gpg && \
+    gpgconf --kill all && rm -rf "$GNUPGHOME" && \
     echo "deb [arch=amd64] ${APT_REPO}/${BUNDLE_VERSION}/ubuntu ${OS_VERSION} main" >> /etc/apt/sources.list.d/tailor.list && \
     echo "deb [arch=amd64] ${APT_REPO}/${BUNDLE_VERSION}/ubuntu ${OS_VERSION}-mirror ${OS_VERSION}" >> /etc/apt/sources.list.d/tailor.list
 
