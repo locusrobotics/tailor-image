@@ -81,6 +81,11 @@ def create_image(name: str, distribution: str, apt_repo: str, release_label: str
         build_env = os.environ.copy()
         build_env["PASSWORD"] = recipe[name]["password"]
         build_env["DOCKER_BUILDKIT"] = "1"
+        build_env["S3AUTH"] = (
+            f'AccessKeyId = {build_env["AWS_ACCESS_KEY_ID"]}\n'
+            f'SecretAccessKey = {build_env["AWS_SECRET_ACCESS_KEY"]}\n'
+            f"Token = ''\nRegion = '{common_config['apt_region']}'\n"
+        )
         build_args = [
             '--build-arg', f'OS_VERSION={distribution}',
             '--build-arg', f'ORGANIZATION={organization}',
@@ -89,10 +94,11 @@ def create_image(name: str, distribution: str, apt_repo: str, release_label: str
             '--build-arg', f'APT_REPO={common_config["apt_repo"]}',
             '--build-arg', f'USERNAME={recipe[name]["username"]}',
             '--build-arg', f'ENTRYPOINT_PATH=entrypoint.sh',
-            '--secret', f'id=aws_key_id,env=AWS_ACCESS_KEY_ID',
-            '--secret','id=aws_secret,env=AWS_SECRET_ACCESS_KEY',
+            '--secret', 'id=s3auth,env=S3AUTH',
             '--secret', f'id=creds,env=PASSWORD'
         ]
+        if flavour == 'dev':
+            build_args.extend(['--build-arg', f'DEV_BUILD_TIMESTAMP={timestamp}'])
 
         click.echo(f'Building {build_type} image {image_base_tag}', err=True)
         click.echo('Preparing build context...', err=True)
