@@ -2,8 +2,10 @@
 import os
 import pathlib
 import sys
+import uuid
+from contextlib import contextmanager, nullcontext
 
-from typing import Any, List
+from typing import Any, Iterator, List
 from datetime import datetime
 
 import argparse
@@ -26,9 +28,33 @@ from . import (
 )
 
 
+@contextmanager
+def ecr_login(region: str, server: str) -> Iterator[None]:
+    password = run_command(['aws', 'ecr', 'get-login-password', '--region', region], capture_output=True)
+    run_command(['docker', 'login', '--username', 'AWS', '--password-stdin', server], input=password.stdout)
+    try:
+        yield
+    finally:
+        run_command(['docker', 'logout', server])
+
+
+def build_cached_dev(image_tag: str, build_args: List[str], env: dict[str, str], invalidate_cache: bool):
+    builder = f'tailor-{uuid.uuid4().hex}'
+    cache = f'type=registry,ref={image_tag}-cache'
+    args = ['docker', 'buildx', 'build', '--builder', builder, '--load']
+    if not invalidate_cache:
+        args.extend(['--cache-from', cache])
+    args.extend(['--cache-to', f'{cache},mode=max,oci-mediatypes=true,image-manifest=true'])
+    run_command(['docker', 'buildx', 'create', '--driver', 'docker-container', '--name', builder])
+    try:
+        run_command(args + build_args, env=env)
+    finally:
+        run_command(['docker', 'buildx', 'rm', builder])
+
+
 def create_image(name: str, distribution: str, apt_repo: str, release_label: str, flavour: str,
                  organization: str, docker_registry: str, rosdistro_path: pathlib.Path, timestamp:str,
-                 publish: bool = False):
+                 publish: bool = False, invalidate_cache: bool = False):
     """Create different type of images based on recipes
     :param name: Name for the image
     :param distribution: Ubuntu distribution to build the image against
@@ -40,6 +66,7 @@ def create_image(name: str, distribution: str, apt_repo: str, release_label: str
     :param rosdistro_path: Path for the rosdistro configuration files
     :param timestamp: Timestamp of the current image build
     :param publish: Whether to publish the images
+    :param invalidate_cache: Ignore cached layers when building the dev image
     """
 
     # Read configuration files
@@ -81,6 +108,11 @@ def create_image(name: str, distribution: str, apt_repo: str, release_label: str
         build_env = os.environ.copy()
         build_env["PASSWORD"] = recipe[name]["password"]
         build_env["DOCKER_BUILDKIT"] = "1"
+        build_env["S3AUTH"] = (
+            f'AccessKeyId = {build_env["AWS_ACCESS_KEY_ID"]}\n'
+            f'SecretAccessKey = {build_env["AWS_SECRET_ACCESS_KEY"]}\n'
+            f"Token = ''\nRegion = '{common_config['apt_region']}'\n"
+        )
         build_args = [
             '--build-arg', f'OS_VERSION={distribution}',
             '--build-arg', f'ORGANIZATION={organization}',
@@ -89,10 +121,14 @@ def create_image(name: str, distribution: str, apt_repo: str, release_label: str
             '--build-arg', f'APT_REPO={common_config["apt_repo"]}',
             '--build-arg', f'USERNAME={recipe[name]["username"]}',
             '--build-arg', f'ENTRYPOINT_PATH=entrypoint.sh',
-            '--secret', f'id=aws_key_id,env=AWS_ACCESS_KEY_ID',
-            '--secret','id=aws_secret,env=AWS_SECRET_ACCESS_KEY',
+            '--secret', 'id=s3auth,env=S3AUTH',
             '--secret', f'id=creds,env=PASSWORD'
         ]
+        dev_image = name == 'dev' and flavour == 'dev'
+        if dev_image:
+            build_args.extend(['--pull', '--build-arg', f'DEV_BUILD_TIMESTAMP={timestamp}'])
+            if invalidate_cache:
+                build_args.append('--no-cache')
 
         click.echo(f'Building {build_type} image {image_base_tag}', err=True)
         click.echo('Preparing build context...', err=True)
@@ -100,19 +136,9 @@ def create_image(name: str, distribution: str, apt_repo: str, release_label: str
         # Run docker build command
         container_name = 'default'
         run_command(['docker', 'rm', '-f', container_name], check=False)
-        docker_build_cmd = (
-            ['docker', 'build','--progress=plain','--target', 'runtime']
-            + build_args
-            + ['-t', image_base_tag]
-            + [f'/tailor-image/environment/image_recipes/{build_type}/']
-        )
-        run_command(docker_build_cmd, env=build_env)
+        build_args.extend(['--progress=plain', '--target', 'runtime', '-t', image_base_tag,
+                           f'/tailor-image/environment/image_recipes/{build_type}/'])
 
-        # Configure docker with ansible
-        click.echo(f'Configure {build_type} image {image_tag} with: {provision_file}', err=True)
-        run_command([
-            'docker', 'run', '-d', '--name', container_name, image_base_tag, 'sleep', 'infinity'
-        ])
         ansible_cmd = [
             'bash', '-lc',
             f'source "{os.environ["BUNDLE_ROOT"]}/{distro}/setup.bash" && '
@@ -128,18 +154,19 @@ def create_image(name: str, distribution: str, apt_repo: str, release_label: str
             '--vault-password-file=/home/tailor/.vault_pass.txt '
         ]
 
-        # Run ansible command inside ansible package
-        os.chdir(f'{os.environ["BUNDLE_ROOT"]}/{distro}/share/{recipe[name]["package"]}')
-        run_command(ansible_cmd)
-        run_command(['docker', 'commit', '--change', 'CMD ["bash"]', container_name, image_tag])
-        if publish:
-            click.echo('Docker login...', err=True)
-            login_command = f"aws ecr get-login-password --region {common_config['apt_region']} | docker login --username AWS --password-stdin {ecr_server}"
-            run_command([login_command], shell=True)
-            click.echo('Push docker image', err=True)
-            run_command(['docker', 'push', image_tag])
-            logout_cmd = f"docker logout {ecr_server}"
-            run_command([logout_cmd], shell=True)
+        with ecr_login(common_config['apt_region'], ecr_server) if publish else nullcontext():
+            if publish and dev_image:
+                build_cached_dev(image_tag, build_args, build_env, invalidate_cache)
+            else:
+                run_command(['docker', 'build'] + build_args, env=build_env)
+
+            click.echo(f'Configure {build_type} image {image_tag} with: {provision_file}', err=True)
+            run_command(['docker', 'run', '-d', '--name', container_name, image_base_tag, 'sleep', 'infinity'])
+            os.chdir(f'{os.environ["BUNDLE_ROOT"]}/{distro}/share/{recipe[name]["package"]}')
+            run_command(ansible_cmd)
+            run_command(['docker', 'commit', '--change', 'CMD ["bash"]', container_name, image_tag])
+            if publish:
+                run_command(['docker', 'push', image_tag])
 
         run_command(['rm', '-rf', 'build-context'])
         run_command(['docker', 'rm', '-f', container_name], check=False)
@@ -307,6 +334,7 @@ def main():
     parser.add_argument('--flavour', type=str)
     parser.add_argument('--organization', type=str)
     parser.add_argument('--publish', action='store_true')
+    parser.add_argument('--invalidate-cache', action='store_true')
     parser.add_argument('--docker-registry', type=str)
     parser.add_argument('--rosdistro-path', type=pathlib.Path)
     parser.add_argument(

@@ -193,6 +193,7 @@ pipeline {
                               --docker-registry ${params.docker_registry} \
                               --rosdistro-path /rosdistro \
                               --timestamp ${params.timestamp} \
+                              ${params.invalidate_cache ? '--invalidate-cache' : ''} \
                               ${params.deploy ? '--publish' : ''}
                            """)
                       }
